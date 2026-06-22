@@ -273,6 +273,103 @@ function StatsModal({ stats, bankroll, startBankroll, onClose }) {
   );
 }
 
+// ─── STRATEGY CHART MODAL ──────────────────────────────────────────────────────
+const CELL_COLORS = {
+  H:  { bg: '#7c2d12', fg: '#fed7aa' },
+  S:  { bg: '#166534', fg: '#bbf7d0' },
+  D:  { bg: '#1e40af', fg: '#bfdbfe' },
+  Ds: { bg: '#1e3a8a', fg: '#bfdbfe' },
+  P:  { bg: '#4c1d95', fg: '#ddd6fe' },
+  SUR:{ bg: '#374151', fg: '#e5e7eb' },
+};
+const DEALER_COLS = [2,3,4,5,6,7,8,9,10,11]; // 11 = Ace
+
+function ChartTable({ title, rows }) {
+  return (
+    <div style={{ marginBottom: 18 }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: '#c8a84b', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.5px' }}>{title}</div>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ borderCollapse: 'collapse', fontSize: 11, minWidth: '100%' }}>
+          <thead>
+            <tr>
+              <th style={{ padding: '4px 6px', color: '#6b7280', fontWeight: 600, textAlign: 'left' }}>You</th>
+              {DEALER_COLS.map(d => (
+                <th key={d} style={{ padding: '4px 5px', color: '#6b7280', fontWeight: 600 }}>{d === 11 ? 'A' : d}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ label, getAction }) => (
+              <tr key={label}>
+                <td style={{ padding: '3px 6px', color: 'white', fontWeight: 600, whiteSpace: 'nowrap' }}>{label}</td>
+                {DEALER_COLS.map(d => {
+                  const action = getAction(d);
+                  const c = CELL_COLORS[action] || { bg: '#1a3a5c', fg: 'white' };
+                  return (
+                    <td key={d} style={{ padding: 0 }}>
+                      <div style={{ width: 26, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', background: c.bg, color: c.fg, fontWeight: 700, fontSize: 10, margin: 1, borderRadius: 4 }}>
+                        {action}
+                      </div>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function StrategyChartModal({ onClose }) {
+  const hardRows = [];
+  for (let t = 17; t >= 5; t--) {
+    hardRows.push({ label: t, getAction: d => t <= 8 ? 'H' : getHardStrategy(t, d) });
+  }
+  const softRows = [];
+  for (let t = 20; t >= 13; t--) {
+    const rank = t === 20 ? 'A,9' : t === 19 ? 'A,8' : t === 18 ? 'A,7' : t === 17 ? 'A,6' : t === 16 ? 'A,5' : t === 15 ? 'A,4' : t === 14 ? 'A,3' : 'A,2';
+    softRows.push({ label: rank, getAction: d => getSoftStrategy(t, d) });
+  }
+  const pairRanks = ['A','10','9','8','7','6','5','4','3','2'];
+  const pairRows = pairRanks.map(r => ({
+    label: `${r},${r}`,
+    getAction: d => {
+      const result = getPairStrategy(r, d);
+      if (result) return result;
+      // Falls through to hard total strategy
+      if (r === '5') return getHardStrategy(10, d);
+      return getHardStrategy(20, d); // tens always stand
+    }
+  }));
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
+      <div style={{ background: '#0f2535', border: '1px solid #c8a84b', borderRadius: 18, padding: 20, width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <h2 style={{ color: '#c8a84b', fontSize: 18, fontWeight: 700, margin: 0 }}>Basic Strategy Chart</h2>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#9ca3af', fontSize: 24, cursor: 'pointer', lineHeight: 1 }}>×</button>
+        </div>
+        <p style={{ fontSize: 11, color: '#6b7280', marginTop: 0, marginBottom: 16 }}>Dealer upcard across the top · H17, surrender allowed (BJA chart)</p>
+
+        <ChartTable title="Hard Totals" rows={hardRows} />
+        <ChartTable title="Soft Totals" rows={softRows} />
+        <ChartTable title="Pairs" rows={pairRows} />
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+          {Object.entries({ H:'Hit', S:'Stand', D:'Double/Hit', Ds:'Double/Stand', P:'Split', SUR:'Surrender' }).map(([k,v]) => (
+            <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <div style={{ width: 14, height: 14, borderRadius: 3, background: CELL_COLORS[k].bg }} />
+              <span style={{ fontSize: 10, color: '#9ca3af' }}>{v}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── BET SELECTOR ─────────────────────────────────────────────────────────────
 function BetSelector({ bankroll, currentBet, onBetChange, numHands }) {
   const chips = [5, 10, 25, 50, 100, 500].filter(c => c <= bankroll);
@@ -320,6 +417,7 @@ export default function BlackjackTrainer() {
   const [showStrategy, setShowStrategy] = useState(false);
   const [showCount, setShowCount] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [showChart, setShowChart] = useState(false);
 
   // Shoe
   const [shoe, setShoe] = useState(() => createShoe(6));
@@ -544,6 +642,10 @@ export default function BlackjackTrainer() {
             <div style={{ fontSize: 10, color: '#6b7280' }}>Bankroll</div>
             <div style={{ fontSize: 17, fontWeight: 700, color: bankroll <= startBankroll * 0.25 ? '#f87171' : '#4ade80' }}>${bankroll}</div>
           </div>
+          <button onClick={() => setShowChart(true)}
+            style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 8, fontSize: 12, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b33', cursor: 'pointer' }}>
+            📋
+          </button>
           <button onClick={() => setShowStats(true)}
             style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 12px', borderRadius: 8, fontSize: 12, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b33', cursor: 'pointer' }}>
             📊 Stats
@@ -675,6 +777,7 @@ export default function BlackjackTrainer() {
       </div>
 
       {showStats && <StatsModal stats={stats} bankroll={bankroll} startBankroll={startBankroll} onClose={() => setShowStats(false)} />}
+      {showChart && <StrategyChartModal onClose={() => setShowChart(false)} />}
     </div>
   );
 }
