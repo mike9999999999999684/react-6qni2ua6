@@ -1,5 +1,43 @@
 import { useState, useEffect, useCallback } from "react";
 
+// ─── SUPABASE CLIENT ──────────────────────────────────────────────────────────
+const SUPABASE_URL = 'https://qongwokmoulzkcvwlwvz.supabase.co';
+const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFvbmd3b2ttb3Vsemtjdndsd3Z6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI2NjYxMzYsImV4cCI6MjA5ODI0MjEzNn0.N-sGzaWffOxp9p8z4j8y74ldVpO27rIBysVUwyWfY7E';
+
+async function sbRequest(path, options = {}) {
+  const res = await fetch(`${SUPABASE_URL}${path}`, {
+    ...options,
+    headers: {
+      'apikey': SUPABASE_KEY,
+      'Content-Type': 'application/json',
+      ...options.headers,
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  return { data, error: res.ok ? null : data };
+}
+
+async function sbAuth(endpoint, email, password) {
+  return sbRequest(`/auth/v1/${endpoint}`, {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+async function sbInsert(table, row, token) {
+  return sbRequest(`/rest/v1/${table}`, {
+    method: 'POST',
+    body: JSON.stringify(row),
+    headers: { 'Authorization': `Bearer ${token}`, 'Prefer': 'return=representation' },
+  });
+}
+
+async function sbSelect(table, filter, token) {
+  return sbRequest(`/rest/v1/${table}?${filter}&order=played_at.desc`, {
+    headers: { 'Authorization': `Bearer ${token}` },
+  });
+}
+
 // ─── STRATEGY ENGINE (BJA H17 Chart) ──────────────────────────────────────────
 function getBasicStrategy(playerCards, dealerUpcard) {
   const dealerVal = cardValue(dealerUpcard);
@@ -153,6 +191,125 @@ function PlayingCard({ card, faceDown = false, small = false }) {
   );
 }
 
+// ─── AUTH MODAL ───────────────────────────────────────────────────────────────
+function AuthModal({ onAuth, onClose }) {
+  const [mode, setMode] = useState('login'); // login | signup
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  async function handleSubmit() {
+    if (!email || !password) { setError('Please enter email and password.'); return; }
+    setLoading(true); setError(''); setSuccess('');
+    const { data, error: err } = await sbAuth(mode === 'login' ? 'token?grant_type=password' : 'signup', email, password);
+    setLoading(false);
+    if (err) { setError(err.error_description || err.msg || 'Something went wrong.'); return; }
+    if (mode === 'signup' && !data.access_token) {
+      setSuccess('Account created! Check your email to confirm, then log in.'); return;
+    }
+    onAuth({ token: data.access_token, user: data.user });
+  }
+
+  const inp = { background: '#1a3a5c', border: '1px solid #c8a84b33', borderRadius: 10, padding: '11px 14px', color: 'white', fontSize: 15, outline: 'none', width: '100%', boxSizing: 'border-box' };
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 20 }}>
+      <div style={{ background: '#0f2535', border: '1px solid #c8a84b', borderRadius: 18, padding: 24, width: '100%', maxWidth: 360 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+          <h2 style={{ color: '#c8a84b', fontSize: 18, fontWeight: 700, margin: 0 }}>{mode === 'login' ? 'Log In' : 'Create Account'}</h2>
+          {onClose && <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#9ca3af', fontSize: 22, cursor: 'pointer' }}>×</button>}
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
+          <input type="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} style={inp} />
+          <input type="password" placeholder="Password" value={password} onChange={e => setPassword(e.target.value)} style={inp} onKeyDown={e => e.key === 'Enter' && handleSubmit()} />
+        </div>
+        {error && <div style={{ color: '#f87171', fontSize: 12, marginBottom: 12 }}>{error}</div>}
+        {success && <div style={{ color: '#4ade80', fontSize: 12, marginBottom: 12 }}>{success}</div>}
+        <button onClick={handleSubmit} disabled={loading}
+          style={{ width: '100%', padding: '13px', borderRadius: 12, fontWeight: 700, fontSize: 15, border: 'none', cursor: 'pointer', background: 'linear-gradient(135deg,#c8a84b,#a07c28)', color: '#0a1628', opacity: loading ? 0.7 : 1, marginBottom: 14 }}>
+          {loading ? 'Please wait…' : mode === 'login' ? 'Log In' : 'Sign Up'}
+        </button>
+        <div style={{ textAlign: 'center', fontSize: 13, color: '#6b7280' }}>
+          {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+          <span onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); setSuccess(''); }}
+            style={{ color: '#c8a84b', cursor: 'pointer', fontWeight: 600 }}>
+            {mode === 'login' ? 'Sign up' : 'Log in'}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── HISTORY MODAL ────────────────────────────────────────────────────────────
+function HistoryModal({ token, onClose }) {
+  const [sessions, setSessions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [expanded, setExpanded] = useState(null);
+
+  useEffect(() => {
+    sbSelect('sessions', 'select=*&limit=20', token).then(({ data }) => {
+      setSessions(Array.isArray(data) ? data : []);
+      setLoading(false);
+    });
+  }, [token]);
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 16 }}>
+      <div style={{ background: '#0f2535', border: '1px solid #c8a84b', borderRadius: 18, padding: 20, width: '100%', maxWidth: 420, maxHeight: '85vh', overflowY: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
+          <h2 style={{ color: '#c8a84b', fontSize: 18, fontWeight: 700, margin: 0 }}>Session History</h2>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#9ca3af', fontSize: 22, cursor: 'pointer' }}>×</button>
+        </div>
+        {loading && <div style={{ color: '#6b7280', textAlign: 'center', padding: 20 }}>Loading…</div>}
+        {!loading && sessions.length === 0 && <div style={{ color: '#6b7280', textAlign: 'center', padding: 20 }}>No saved sessions yet.</div>}
+        {sessions.map((s, i) => {
+          const date = new Date(s.played_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+          const time = new Date(s.played_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+          const mistakes = s.mistakes || {};
+          const weakHands = Object.entries(mistakes).sort((a,b) => b[1].count - a[1].count);
+          const isOpen = expanded === i;
+          return (
+            <div key={s.id} style={{ background: '#1a3a5c', borderRadius: 12, marginBottom: 10, overflow: 'hidden' }}>
+              <div onClick={() => setExpanded(isOpen ? null : i)} style={{ padding: '12px 14px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'white' }}>{date} · {time}</div>
+                  <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>{s.hands_played} hands · {s.accuracy_pct}% accuracy</div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: s.dollars_net >= 0 ? '#4ade80' : '#f87171' }}>
+                    {s.dollars_net >= 0 ? '+' : ''}${s.dollars_net}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#6b7280' }}>{isOpen ? '▲' : '▼'}</div>
+                </div>
+              </div>
+              {isOpen && weakHands.length > 0 && (
+                <div style={{ padding: '0 14px 12px' }}>
+                  <div style={{ fontSize: 11, color: '#9ca3af', marginBottom: 8 }}>Mistakes this session:</div>
+                  {weakHands.map(([key, data]) => (
+                    <div key={key} style={{ display: 'flex', justifyContent: 'space-between', background: '#0f2535', borderRadius: 8, padding: '6px 10px', marginBottom: 5 }}>
+                      <div>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'white' }}>{key}</span>
+                        <span style={{ fontSize: 10, color: '#9ca3af', marginLeft: 6 }}>→ {strategyLabel(data.correct)}</span>
+                      </div>
+                      <span style={{ color: '#f87171', fontWeight: 700, fontSize: 12 }}>{data.count}×</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {isOpen && weakHands.length === 0 && (
+                <div style={{ padding: '0 14px 12px', color: '#4ade80', fontSize: 12 }}>Perfect session — no mistakes!</div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ─── SESSION START SCREEN ─────────────────────────────────────────────────────
 function SessionStart({ onStart }) {
   const [amount, setAmount] = useState('500');
@@ -192,13 +349,13 @@ function SessionStart({ onStart }) {
 }
 
 // ─── SESSION END SCREEN ───────────────────────────────────────────────────────
-function SessionEnd({ startBankroll, bankroll, stats, onRestart }) {
+function SessionEnd({ startBankroll, bankroll, stats, onRestart, onSave, saveStatus, onLogin, isLoggedIn }) {
   const net = bankroll - startBankroll;
   const total = stats.correct + stats.incorrect;
   const pct = total === 0 ? 100 : Math.round((stats.correct / total) * 100);
   const weakHands = Object.entries(stats.mistakes).sort((a,b) => b[1].count - a[1].count).slice(0,5);
   return (
-    <div style={{ minHeight: '100vh', background: '#0a1628', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '24px', fontFamily: "'Inter',sans-serif", color: 'white' }}>
+    <div style={{ minHeight: '100dvh', background: '#0a1628', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '24px', fontFamily: "'Inter',sans-serif", color: 'white' }}>
       <div style={{ fontSize: 40, marginBottom: 8 }}>{net >= 0 ? '🎉' : '💸'}</div>
       <h2 style={{ color: '#c8a84b', fontSize: 22, fontWeight: 800, marginBottom: 4 }}>Session Over</h2>
       <p style={{ color: '#6b7280', fontSize: 13, marginBottom: 24 }}>You ran out of chips</p>
@@ -212,7 +369,6 @@ function SessionEnd({ startBankroll, bankroll, stats, onRestart }) {
             </div>
           ))}
         </div>
-
         {weakHands.length > 0 && <>
           <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 10 }}>Top mistakes this session</div>
           {weakHands.map(([key, data]) => (
@@ -227,16 +383,21 @@ function SessionEnd({ startBankroll, bankroll, stats, onRestart }) {
         </>}
       </div>
 
-      <button onClick={onRestart}
-        style={{ width: '100%', maxWidth: 360, padding: '14px', borderRadius: 12, fontWeight: 700, fontSize: 16, border: 'none', cursor: 'pointer', background: 'linear-gradient(135deg,#c8a84b,#a07c28)', color: '#0a1628' }}>
-        New Session
-      </button>
+      <div style={{ width: '100%', maxWidth: 360, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <button onClick={onSave} disabled={saveStatus === 'saving' || saveStatus === 'saved'}
+          style={{ width: '100%', padding: '13px', borderRadius: 12, fontWeight: 700, fontSize: 15, border: '1.5px solid #c8a84b', cursor: 'pointer', background: saveStatus === 'saved' ? '#14532d' : '#0f2535', color: saveStatus === 'saved' ? '#4ade80' : '#c8a84b' }}>
+          {saveStatus === 'saving' ? '💾 Saving…' : saveStatus === 'saved' ? '✓ Session Saved' : saveStatus === 'error' ? '✗ Save Failed — Retry' : isLoggedIn ? '💾 Save Session Stats' : '💾 Save Stats (Log In)'}
+        </button>
+        <button onClick={onRestart}
+          style={{ width: '100%', padding: '13px', borderRadius: 12, fontWeight: 700, fontSize: 15, border: 'none', cursor: 'pointer', background: 'linear-gradient(135deg,#c8a84b,#a07c28)', color: '#0a1628' }}>
+          New Session
+        </button>
+      </div>
     </div>
   );
 }
 
-// ─── STATS MODAL ──────────────────────────────────────────────────────────────
-function StatsModal({ stats, bankroll, startBankroll, onClose }) {
+function StatsModal({ stats, bankroll, startBankroll, onClose, onSave, saveStatus, isLoggedIn }) {
   const total = stats.correct + stats.incorrect;
   const pct = total === 0 ? 100 : Math.round((stats.correct / total) * 100);
   const net = bankroll - startBankroll;
@@ -268,6 +429,9 @@ function StatsModal({ stats, bankroll, startBankroll, onClose }) {
             </div>
           ))}
         </> : <p style={{ color: '#4ade80', textAlign: 'center', fontSize: 14 }}>No mistakes yet — perfect play!</p>}
+        <button onClick={onSave} disabled={saveStatus === 'saving' || saveStatus === 'saved'} style={{ width: '100%', marginTop: 16, padding: '11px', borderRadius: 10, fontWeight: 700, fontSize: 14, border: '1.5px solid #c8a84b', cursor: 'pointer', background: saveStatus === 'saved' ? '#14532d' : '#0f2535', color: saveStatus === 'saved' ? '#4ade80' : '#c8a84b' }}>
+          {saveStatus === 'saving' ? '💾 Saving…' : saveStatus === 'saved' ? '✓ Saved' : saveStatus === 'error' ? '✗ Failed — Retry' : isLoggedIn ? '💾 Save Session' : '💾 Save (Log In First)'}
+        </button>
       </div>
     </div>
   );
@@ -371,40 +535,41 @@ function StrategyChartModal({ onClose }) {
 }
 
 // ─── BET SELECTOR ─────────────────────────────────────────────────────────────
-function BetSelector({ bankroll, currentBet, onBetChange, numHands }) {
+function BetSelector({ bankroll, currentBet, onBetChange, numHands, compact }) {
   const chips = [5, 10, 25, 50, 100, 500].filter(c => c <= bankroll);
   const maxBet = Math.floor(bankroll / numHands);
-
-  function addChip(val) {
-    const next = Math.min(currentBet + val, maxBet);
-    onBetChange(next);
-  }
+  function addChip(val) { onBetChange(Math.min(currentBet + val, maxBet)); }
   function clearBet() { onBetChange(0); }
-
   return (
-    <div style={{ padding: '12px 16px', background: '#071020', borderTop: '1px solid #1a3a5c' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-        <span style={{ fontSize: 12, color: '#9ca3af' }}>Bet per hand</span>
+    <div style={{ padding: compact ? '8px 12px' : '12px 16px', background: '#071020', borderTop: '1px solid #1a3a5c' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: compact ? 6 : 10 }}>
+        <span style={{ fontSize: compact ? 11 : 12, color: '#9ca3af' }}>Bet per hand</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button onClick={clearBet} style={{ fontSize: 11, color: '#9ca3af', background: '#1a3a5c', border: 'none', borderRadius: 6, padding: '4px 10px', cursor: 'pointer' }}>Clear</button>
-          <span style={{ fontSize: 20, fontWeight: 700, color: '#c8a84b' }}>${currentBet}</span>
+          <button onClick={clearBet} style={{ fontSize: 10, color: '#9ca3af', background: '#1a3a5c', border: 'none', borderRadius: 6, padding: compact ? '3px 8px' : '4px 10px', cursor: 'pointer' }}>Clear</button>
+          <span style={{ fontSize: compact ? 16 : 20, fontWeight: 700, color: '#c8a84b' }}>${currentBet}</span>
         </div>
       </div>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+      <div style={{ display: 'flex', gap: compact ? 5 : 8, flexWrap: 'wrap', marginBottom: compact ? 6 : 10 }}>
         {chips.map(c => (
           <button key={c} onClick={() => addChip(c)} disabled={currentBet >= maxBet}
-            style={{ flex: 1, minWidth: 44, padding: '9px 4px', borderRadius: 50, fontWeight: 700, fontSize: 12, border: '2px solid #c8a84b44', cursor: currentBet >= maxBet ? 'not-allowed' : 'pointer', background: '#1a3a5c', color: '#c8a84b', opacity: currentBet >= maxBet ? 0.4 : 1 }}>
+            style={{ flex: 1, minWidth: compact ? 34 : 44, padding: compact ? '6px 2px' : '9px 4px', borderRadius: 50, fontWeight: 700, fontSize: compact ? 10 : 12, border: '2px solid #c8a84b44', cursor: currentBet >= maxBet ? 'not-allowed' : 'pointer', background: '#1a3a5c', color: '#c8a84b', opacity: currentBet >= maxBet ? 0.4 : 1 }}>
             +{c}
           </button>
         ))}
       </div>
-      {numHands > 1 && <div style={{ fontSize: 11, color: '#6b7280', textAlign: 'center', marginBottom: 8 }}>Total: ${currentBet * numHands} across {numHands} hands</div>}
+      {numHands > 1 && <div style={{ fontSize: 10, color: '#6b7280', textAlign: 'center' }}>Total: ${currentBet * numHands} across {numHands} hands</div>}
     </div>
   );
 }
 
 // ─── MAIN APP ─────────────────────────────────────────────────────────────────
 export default function BlackjackTrainer() {
+  // Auth
+  const [authUser, setAuthUser] = useState(null); // { token, user }
+  const [showAuth, setShowAuth] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [saveStatus, setSaveStatus] = useState(''); // '', 'saving', 'saved', 'error'
+
   // Session
   const [sessionState, setSessionState] = useState('start'); // start | playing | end
   const [startBankroll, setStartBankroll] = useState(0);
@@ -451,6 +616,23 @@ export default function BlackjackTrainer() {
     setHands([]);
     setDealerCards([]);
     setSessionState('playing');
+  }
+
+  async function saveSession() {
+    if (!authUser) { setShowAuth(true); return; }
+    setSaveStatus('saving');
+    const total = stats.correct + stats.incorrect;
+    const pct = total === 0 ? 100 : Math.round((stats.correct / total) * 100);
+    const net = bankroll - startBankroll;
+    const { error } = await sbInsert('sessions', {
+      user_id: authUser.user.id,
+      hands_played: total,
+      dollars_net: net,
+      accuracy_pct: pct,
+      mistakes: stats.mistakes,
+    }, authUser.token);
+    setSaveStatus(error ? 'error' : 'saved');
+    setTimeout(() => setSaveStatus(''), 3000);
   }
 
   const reshuffle = useCallback(() => {
@@ -626,107 +808,124 @@ export default function BlackjackTrainer() {
   const canSurrender = canAct && currentHand.cards.length === 2;
 
   if (sessionState === 'start') return <SessionStart onStart={startSession} />;
-  if (sessionState === 'end') return <SessionEnd startBankroll={startBankroll} bankroll={bankroll} stats={stats} onRestart={() => setSessionState('start')} />;
+  if (sessionState === 'end') return <SessionEnd startBankroll={startBankroll} bankroll={bankroll} stats={stats} onRestart={() => setSessionState('start')} onSave={saveSession} saveStatus={saveStatus} isLoggedIn={!!authUser} />;
+
+  const compact = window.innerWidth < 390;
 
   return (
     <div style={{ minHeight: '100dvh', display: 'flex', flexDirection: 'column', background: '#0a1628', fontFamily: "'Inter',sans-serif", color: 'white' }}>
 
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 16px', background: '#071020', borderBottom: '1px solid #1a3a5c' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 20 }}>🃏</span>
-          <span style={{ fontWeight: 700, color: '#c8a84b', fontSize: 15, letterSpacing: '0.5px' }}>BJ Trainer</span>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: compact ? '6px 12px' : '10px 16px', background: '#071020', borderBottom: '1px solid #1a3a5c' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: compact ? 16 : 20 }}>🃏</span>
+          <span style={{ fontWeight: 700, color: '#c8a84b', fontSize: compact ? 13 : 15, letterSpacing: '0.5px' }}>BJ Trainer</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: compact ? 5 : 8 }}>
           <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: 10, color: '#6b7280' }}>Bankroll</div>
-            <div style={{ fontSize: 17, fontWeight: 700, color: bankroll <= startBankroll * 0.25 ? '#f87171' : '#4ade80' }}>${bankroll}</div>
+            <div style={{ fontSize: 9, color: '#6b7280' }}>Bankroll</div>
+            <div style={{ fontSize: compact ? 14 : 17, fontWeight: 700, color: bankroll <= startBankroll * 0.25 ? '#f87171' : '#4ade80' }}>${bankroll}</div>
           </div>
           <button onClick={() => setShowChart(true)}
-            style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 8, fontSize: 12, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b33', cursor: 'pointer' }}>
+            style={{ display: 'flex', alignItems: 'center', padding: compact ? '5px 7px' : '6px 10px', borderRadius: 8, fontSize: 12, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b33', cursor: 'pointer' }}>
             📋
           </button>
           <button onClick={() => setShowStats(true)}
-            style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 12px', borderRadius: 8, fontSize: 12, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b33', cursor: 'pointer' }}>
-            📊 Stats
+            style={{ display: 'flex', alignItems: 'center', padding: compact ? '5px 7px' : '6px 10px', borderRadius: 8, fontSize: 12, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b33', cursor: 'pointer' }}>
+            📊
           </button>
+          {authUser ? (
+            <>
+              <button onClick={() => setShowHistory(true)}
+                style={{ display: 'flex', alignItems: 'center', padding: compact ? '5px 7px' : '6px 10px', borderRadius: 8, fontSize: 12, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b33', cursor: 'pointer' }}>
+                🕘
+              </button>
+              <button onClick={() => setAuthUser(null)}
+                style={{ display: 'flex', alignItems: 'center', padding: compact ? '5px 7px' : '6px 10px', borderRadius: 8, fontSize: 11, fontWeight: 600, background: '#1a3a5c', color: '#9ca3af', border: '1px solid #ffffff11', cursor: 'pointer' }}>
+                Out
+              </button>
+            </>
+          ) : (
+            <button onClick={() => setShowAuth(true)}
+              style={{ display: 'flex', alignItems: 'center', padding: compact ? '5px 8px' : '6px 12px', borderRadius: 8, fontSize: 11, fontWeight: 600, background: '#c8a84b22', color: '#c8a84b', border: '1px solid #c8a84b55', cursor: 'pointer' }}>
+              Log In
+            </button>
+          )}
         </div>
       </div>
 
       {/* Settings */}
-      <div style={{ padding: '8px 16px', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', background: '#0d1e30', borderBottom: '1px solid #1a3a5c' }}>
-        <SegControl label="Decks" options={[1,2,6,8]} value={numDecks} onChange={d => { setNumDecks(d); reshuffle(); }} />
-        <SegControl label="Hands" options={[1,2,3]} value={numHands} onChange={setNumHands} />
-        <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
-          <Toggle label="Hint" active={showStrategy} onToggle={() => setShowStrategy(v=>!v)} />
-          <Toggle label="Count" active={showCount} onToggle={() => setShowCount(v=>!v)} />
+      <div style={{ padding: compact ? '5px 12px' : '8px 16px', display: 'flex', flexWrap: 'wrap', gap: compact ? 6 : 10, alignItems: 'center', background: '#0d1e30', borderBottom: '1px solid #1a3a5c' }}>
+        <SegControl label="Decks" options={[1,2,6,8]} value={numDecks} onChange={d => { setNumDecks(d); reshuffle(); }} compact={compact} />
+        <SegControl label="Hands" options={[1,2,3]} value={numHands} onChange={setNumHands} compact={compact} />
+        <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+          <Toggle label="Hint" active={showStrategy} onToggle={() => setShowStrategy(v=>!v)} compact={compact} />
+          <Toggle label="Count" active={showCount} onToggle={() => setShowCount(v=>!v)} compact={compact} />
         </div>
       </div>
 
       {/* Count + Shoe */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 16px', background: '#0a1628' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: compact ? '4px 12px' : '6px 16px', background: '#0a1628' }}>
         {showCount ? (
-          <div style={{ display: 'flex', gap: 20 }}>
+          <div style={{ display: 'flex', gap: compact ? 12 : 20 }}>
             {[['Running', runningCount, String(runningCount)], ['True', parseFloat(trueCount), trueCount]].map(([l,v,disp]) => (
               <div key={l} style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 10, color: '#6b7280' }}>{l}</div>
-                <div style={{ fontSize: 17, fontWeight: 700, color: v > 0 ? '#4ade80' : v < 0 ? '#f87171' : 'white' }}>
+                <div style={{ fontSize: 9, color: '#6b7280' }}>{l}</div>
+                <div style={{ fontSize: compact ? 14 : 17, fontWeight: 700, color: v > 0 ? '#4ade80' : v < 0 ? '#f87171' : 'white' }}>
                   {v > 0 ? '+' : ''}{disp}
                 </div>
               </div>
             ))}
           </div>
         ) : <div />}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 10, color: '#6b7280' }}>{cardsDealt}/{totalCards}</span>
-          <div style={{ position: 'relative', width: 70, height: 7, borderRadius: 4, background: '#1a3a5c', overflow: 'hidden' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 9, color: '#6b7280' }}>{cardsDealt}/{totalCards}</span>
+          <div style={{ position: 'relative', width: compact ? 50 : 70, height: 6, borderRadius: 4, background: '#1a3a5c', overflow: 'hidden' }}>
             <div style={{ position: 'absolute', left: 0, top: 0, height: '100%', borderRadius: 4, width: `${deckPen}%`, background: deckPen > 75 ? '#f87171' : deckPen > 50 ? '#facc15' : '#4ade80', transition: 'width 0.3s' }} />
           </div>
-          <button onClick={reshuffle} style={{ fontSize: 11, padding: '3px 8px', borderRadius: 6, background: '#1a3a5c', color: '#c8a84b', border: 'none', cursor: 'pointer' }}>🔀</button>
+          <button onClick={reshuffle} style={{ fontSize: 10, padding: '2px 6px', borderRadius: 6, background: '#1a3a5c', color: '#c8a84b', border: 'none', cursor: 'pointer' }}>🔀</button>
         </div>
       </div>
 
       {/* Table */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '12px 16px', gap: 12 }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', padding: compact ? '8px 12px' : '12px 16px', gap: compact ? 8 : 12 }}>
 
         {/* Dealer */}
         <div style={{ width: '100%', maxWidth: 480, textAlign: 'center' }}>
-          <div style={{ fontSize: 10, color: '#6b7280', marginBottom: 6 }}>
+          <div style={{ fontSize: 9, color: '#6b7280', marginBottom: 4 }}>
             DEALER {phase === 'done' ? `— ${handTotal(dealerCards)}` : ''}
           </div>
-          <div style={{ display: 'flex', justifyContent: 'center', gap: 6, minHeight: 76 }}>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: compact ? 4 : 6, minHeight: compact ? 60 : 76 }}>
             {dealerCards.map((card, i) => (
-              <PlayingCard key={card.id} card={card} faceDown={i === 1 && phase === 'playing'} />
+              <PlayingCard key={card.id} card={card} faceDown={i === 1 && phase === 'playing'} small={compact} />
             ))}
           </div>
         </div>
 
         {/* Player hands */}
-        <div style={{ width: '100%', maxWidth: 480, display: 'flex', gap: 10, justifyContent: 'center' }}>
+        <div style={{ width: '100%', maxWidth: 480, display: 'flex', gap: compact ? 6 : 10, justifyContent: 'center' }}>
           {hands.map((hand, idx) => {
             const total = handTotal(hand.cards);
             const isActive = idx === activeHand && phase === 'playing' && !hand.done;
-            // Find mistake for this hand (shown only at end)
             const mistake = phase === 'done' ? handMistakes.find(m => m.handIdx === idx) : null;
 
             return (
-              <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-                <div style={{ fontSize: 10, color: '#6b7280' }}>
+              <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: compact ? 4 : 6 }}>
+                <div style={{ fontSize: 9, color: '#6b7280' }}>
                   {numHands > 1 ? `Hand ${idx+1}` : 'YOUR HAND'} — {total}{isSoftHand(hand.cards) ? ' soft' : ''}
                 </div>
-                <div style={{ borderRadius: 12, padding: 6, background: isActive ? '#0f2535' : 'transparent', border: isActive ? '1.5px solid #c8a84b55' : '1.5px solid transparent' }}>
-                  <div style={{ display: 'flex', gap: 5, justifyContent: 'center' }}>
-                    {hand.cards.map(card => <PlayingCard key={card.id} card={card} small={numHands > 1} />)}
+                <div style={{ borderRadius: 10, padding: compact ? 4 : 6, background: isActive ? '#0f2535' : 'transparent', border: isActive ? '1.5px solid #c8a84b55' : '1.5px solid transparent' }}>
+                  <div style={{ display: 'flex', gap: compact ? 3 : 5, justifyContent: 'center' }}>
+                    {hand.cards.map(card => <PlayingCard key={card.id} card={card} small={compact || numHands > 1} />)}
                   </div>
                 </div>
                 {hand.result && (
-                  <div style={{ fontWeight: 700, fontSize: 13, color: resultColor(hand.result) }}>
+                  <div style={{ fontWeight: 700, fontSize: compact ? 11 : 13, color: resultColor(hand.result) }}>
                     {resultLabel(hand.result)}
                   </div>
                 )}
-                {/* Strategy feedback — only shown at end of hand */}
                 {phase === 'done' && hand.actionCount > 0 && (
-                  <div style={{ fontSize: 11, padding: '4px 10px', borderRadius: 8, textAlign: 'center', background: mistake ? '#450a0a' : '#14532d', color: mistake ? '#f87171' : '#4ade80' }}>
+                  <div style={{ fontSize: compact ? 10 : 11, padding: '3px 8px', borderRadius: 8, textAlign: 'center', background: mistake ? '#450a0a' : '#14532d', color: mistake ? '#f87171' : '#4ade80' }}>
                     {mistake ? `✗ Should ${strategyLabel(mistake.strategy)}` : '✓ Correct'}
                   </div>
                 )}
@@ -735,11 +934,11 @@ export default function BlackjackTrainer() {
           })}
         </div>
 
-        {/* Strategy hint (shown during play if toggled) */}
+        {/* Strategy hint */}
         {showStrategy && phase === 'playing' && currentHand && !currentHand.done && (() => {
           const s = getBasicStrategy(currentHand.cards, dealerCards[0]);
           return (
-            <div style={{ padding: '8px 18px', borderRadius: 10, fontSize: 13, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b44' }}>
+            <div style={{ padding: compact ? '6px 14px' : '8px 18px', borderRadius: 10, fontSize: compact ? 12 : 13, fontWeight: 600, background: '#1a3a5c', color: '#c8a84b', border: '1px solid #c8a84b44' }}>
               Optimal: {strategyLabel(s)}
             </div>
           );
@@ -749,46 +948,49 @@ export default function BlackjackTrainer() {
       {/* Bottom controls */}
       <div>
         {(phase === 'betting' || phase === 'done') && (
-          <BetSelector bankroll={bankroll} currentBet={currentBet} onBetChange={setCurrentBet} numHands={numHands} />
+          <BetSelector bankroll={bankroll} currentBet={currentBet} onBetChange={setCurrentBet} numHands={numHands} compact={compact} />
         )}
-        <div style={{ padding: '10px 16px 24px', background: '#071020', borderTop: '1px solid #1a3a5c' }}>
+        <div style={{ padding: compact ? '8px 12px 16px' : '10px 16px 24px', background: '#071020', borderTop: '1px solid #1a3a5c' }}>
           {(phase === 'betting' || phase === 'done') ? (
             <button onClick={dealHand} disabled={currentBet === 0 || currentBet * numHands > bankroll}
-              style={{ width: '100%', padding: '15px', borderRadius: 12, fontWeight: 700, fontSize: 17, border: 'none', cursor: 'pointer', background: 'linear-gradient(135deg,#c8a84b,#a07c28)', color: '#0a1628' }}>
-              {phase === 'done' ? `Deal Next Hand  ·  $${currentBet}${numHands>1?` × ${numHands}`:''}` : `Deal  ·  $${currentBet}${numHands>1?` × ${numHands}`:''}` }
+              style={{ width: '100%', padding: compact ? '12px' : '15px', borderRadius: 12, fontWeight: 700, fontSize: compact ? 15 : 17, border: 'none', cursor: 'pointer', background: 'linear-gradient(135deg,#c8a84b,#a07c28)', color: '#0a1628' }}>
+              {phase === 'done' ? `Deal Next  ·  $${currentBet}${numHands>1?` × ${numHands}`:''}` : `Deal  ·  $${currentBet}${numHands>1?` × ${numHands}`:''}` }
             </button>
           ) : (
             <>
               {numHands > 1 && (
-                <div style={{ textAlign: 'center', fontSize: 12, fontWeight: 600, color: '#c8a84b', marginBottom: 8, letterSpacing: '0.5px' }}>
+                <div style={{ textAlign: 'center', fontSize: compact ? 11 : 12, fontWeight: 600, color: '#c8a84b', marginBottom: 6, letterSpacing: '0.5px' }}>
                   ▶ Playing Hand {activeHand + 1} of {hands.length}
                 </div>
               )}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <ABtn label="Hit" onClick={() => doAction('hit')} disabled={!canAct} color="#1e40af" />
-                <ABtn label="Stand" onClick={() => doAction('stand')} disabled={!canAct} color="#166534" />
-                <ABtn label="Double" onClick={() => doAction('double')} disabled={!canDouble} color="#7c2d12" />
-                <ABtn label="Split" onClick={() => doAction('split')} disabled={!canSplit} color="#4c1d95" />
-                <ABtn label="Surrender" onClick={() => doAction('surrender')} disabled={!canSurrender} color="#374151" full />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: compact ? 6 : 8 }}>
+                <ABtn label="Hit" onClick={() => doAction('hit')} disabled={!canAct} color="#1e40af" compact={compact} />
+                <ABtn label="Stand" onClick={() => doAction('stand')} disabled={!canAct} color="#166534" compact={compact} />
+                <ABtn label="Double" onClick={() => doAction('double')} disabled={!canDouble} color="#7c2d12" compact={compact} />
+                <ABtn label="Split" onClick={() => doAction('split')} disabled={!canSplit} color="#4c1d95" compact={compact} />
+                <ABtn label="Surrender" onClick={() => doAction('surrender')} disabled={!canSurrender} color="#374151" full compact={compact} />
               </div>
             </>
           )}
         </div>
       </div>
 
-      {showStats && <StatsModal stats={stats} bankroll={bankroll} startBankroll={startBankroll} onClose={() => setShowStats(false)} />}
+      {showStats && <StatsModal stats={stats} bankroll={bankroll} startBankroll={startBankroll} onClose={() => setShowStats(false)} onSave={saveSession} saveStatus={saveStatus} isLoggedIn={!!authUser} />}
       {showChart && <StrategyChartModal onClose={() => setShowChart(false)} />}
+      {showAuth && <AuthModal onAuth={u => { setAuthUser(u); setShowAuth(false); }} onClose={() => setShowAuth(false)} />}
+      {showHistory && authUser && <HistoryModal token={authUser.token} onClose={() => setShowHistory(false)} />}
     </div>
   );
 }
 
-function SegControl({ label, options, value, onChange }) {
+function SegControl({ label, options, value, onChange, compact }) {
+  const sz = compact ? 24 : 28;
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-      <span style={{ fontSize: 11, color: '#6b7280' }}>{label}:</span>
+    <div style={{ display: 'flex', alignItems: 'center', gap: compact ? 4 : 6 }}>
+      <span style={{ fontSize: compact ? 10 : 11, color: '#6b7280' }}>{label}:</span>
       {options.map(o => (
         <button key={o} onClick={() => onChange(o)}
-          style={{ width: 28, height: 28, borderRadius: 6, fontSize: 11, fontWeight: 700, border: 'none', cursor: 'pointer', background: value===o ? '#c8a84b' : '#1a3a5c', color: value===o ? '#0a1628' : '#c8a84b' }}>
+          style={{ width: sz, height: sz, borderRadius: 6, fontSize: compact ? 10 : 11, fontWeight: 700, border: 'none', cursor: 'pointer', background: value===o ? '#c8a84b' : '#1a3a5c', color: value===o ? '#0a1628' : '#c8a84b' }}>
           {o}
         </button>
       ))}
@@ -796,22 +998,22 @@ function SegControl({ label, options, value, onChange }) {
   );
 }
 
-function Toggle({ label, active, onToggle }) {
+function Toggle({ label, active, onToggle, compact }) {
   return (
     <button onClick={onToggle}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderRadius: 8, fontSize: 11, fontWeight: 600, border: `1px solid ${active?'#c8a84b55':'transparent'}`, cursor: 'pointer', background: active ? '#c8a84b22' : '#1a3a5c', color: active ? '#c8a84b' : '#6b7280' }}>
-      <div style={{ width: 14, height: 14, borderRadius: '50%', background: active ? '#c8a84b' : '#374151', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        {active && <div style={{ width: 6, height: 6, borderRadius: '50%', background: 'white' }} />}
+      style={{ display: 'flex', alignItems: 'center', gap: compact ? 4 : 6, padding: compact ? '4px 8px' : '5px 10px', borderRadius: 8, fontSize: compact ? 10 : 11, fontWeight: 600, border: `1px solid ${active?'#c8a84b55':'transparent'}`, cursor: 'pointer', background: active ? '#c8a84b22' : '#1a3a5c', color: active ? '#c8a84b' : '#6b7280' }}>
+      <div style={{ width: compact ? 12 : 14, height: compact ? 12 : 14, borderRadius: '50%', background: active ? '#c8a84b' : '#374151', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        {active && <div style={{ width: compact ? 5 : 6, height: compact ? 5 : 6, borderRadius: '50%', background: 'white' }} />}
       </div>
       {label}
     </button>
   );
 }
 
-function ABtn({ label, onClick, disabled, color, full }) {
+function ABtn({ label, onClick, disabled, color, full, compact }) {
   return (
     <button onClick={onClick} disabled={disabled}
-      style={{ gridColumn: full ? 'span 2' : undefined, padding: '13px', borderRadius: 11, fontWeight: 700, fontSize: 13, border: 'none', cursor: disabled ? 'not-allowed' : 'pointer', background: disabled ? '#1a2535' : color, color: disabled ? '#374151' : 'white', opacity: disabled ? 0.5 : 1, transition: 'opacity 0.15s' }}>
+      style={{ gridColumn: full ? 'span 2' : undefined, padding: compact ? '10px' : '13px', borderRadius: 11, fontWeight: 700, fontSize: compact ? 12 : 13, border: 'none', cursor: disabled ? 'not-allowed' : 'pointer', background: disabled ? '#1a2535' : color, color: disabled ? '#374151' : 'white', opacity: disabled ? 0.5 : 1, transition: 'opacity 0.15s' }}>
       {label}
     </button>
   );
